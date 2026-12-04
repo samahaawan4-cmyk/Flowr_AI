@@ -6,7 +6,7 @@
 <label class="label" for="api-url">API base URL</label><input id="api-url" type="url" placeholder="https://your-api.example.com/v1"/><div class="hint">Usually ends in /v1. You may also paste the full /chat/completions URL.</div>
 <label class="label" for="api-key">API key <span style="color:#777;font-weight:400">(optional if your server has no key)</span></label><input id="api-key" type="password" placeholder="Paste your API key"/>
 <label class="label" for="model-id">Model ID</label><input id="model-id" type="text" placeholder="your-model-name"/>
-<div class="actions"><button id="save" type="button">Save & launch Flowr</button><button class="secondary" id="remote" type="button">Use hosted Flowr</button></div><div id="error" class="error"></div><div class="note">API key is encrypted using Windows secure storage when available. Flowr chat history is not changed by connection settings.</div></main>
+<div class="actions"><button id="test" class="secondary" type="button">Test connection</button><button id="save" type="button">Save & launch</button></div><div id="error" class="error"></div><div class="note">API key is encrypted using Windows secure storage when available. Flowr chat history is not changed by connection settings.</div></main>
 <script>
 const $=id=>document.getElementById(id), error=$('error');
 (async()=>{try{const s=await window.flowrDesktop.getSettings();$('api-url').value=s.apiUrl||'';$('model-id').value=s.modelId||'';}catch{} })();
