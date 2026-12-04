@@ -88,7 +88,7 @@ async function startServer() {
     res.flushHeaders?.();
     const controller=new AbortController();
     let closed=false;
-    req.on('close',()=>{closed=true;controller.abort();});
+    res.on('close',()=>{if(!res.writableEnded){closed=true;controller.abort();}});
     const emit=(payload:Record<string,unknown>)=>{if(!closed && !res.writableEnded) res.write(`data: ${JSON.stringify(payload)}\n\n`);};
     try {
       const upstream=await callModel(toApiMessages(messages,systemInstruction),{stream:true,signal:controller.signal});
