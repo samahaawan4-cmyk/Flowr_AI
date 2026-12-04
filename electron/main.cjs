@@ -45,6 +45,17 @@ function createWindow(){
   buildMenu(mainWindow);void launchConfigured(mainWindow);mainWindow.on('closed',()=>{mainWindow=null;});
 }
 ipcMain.handle('flowr:save-remote',async(_e,raw)=>{const u=new URL(String(raw||'').trim());if(!['https:','http:'].includes(u.protocol))throw new Error('Enter a valid HTTP or HTTPS URL.');writeConfig({mode:'remote',remoteUrl:u.toString()});if(mainWindow)await launchConfigured(mainWindow);return true;});
+ipcMain.handle('flowr:test-model-api',async(_e,input)=>{
+  const apiUrl=String(input?.apiUrl||'').trim().replace(/\\/+$/,'');
+  const apiKey=String(input?.apiKey||'').trim();
+  const modelId=String(input?.modelId||'').trim();
+  if(!apiUrl || !modelId) throw new Error('API URL and model ID are required.');
+  const parsed=new URL(apiUrl);if(!['https:','http:'].includes(parsed.protocol))throw new Error('API URL must use HTTP or HTTPS.');
+  const target=apiUrl.endsWith('/chat/completions')?apiUrl:apiUrl+(apiUrl.endsWith('/v1')?'/chat/completions':'/v1/chat/completions');
+  const response=await fetch(target,{method:'POST',headers:{'Content-Type':'application/json',...(apiKey?{Authorization:'Bearer '+apiKey}:{})},body:JSON.stringify({model:modelId,messages:[{role:'user',content:'Reply with exactly: Flowr connection successful.'}],max_tokens:20,stream:false})});
+  if(!response.ok)throw new Error('API returned '+response.status+': '+(await response.text()).slice(0,500));
+  const data=await response.json();return {ok:true,model:data?.model||modelId};
+});
 ipcMain.handle('flowr:save-model-api',async(_e,input)=>{
   const apiUrl=String(input?.apiUrl||'').trim().replace(/\/+$/,'');
   const apiKey=String(input?.apiKey||'').trim();
