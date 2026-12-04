@@ -12,7 +12,7 @@ Flowr connects to your Qwen2.5-1.5B model with its trained PEFT adapter, hosted 
 
 ## Connect JARVIS
 
-1. Open the updated `JARVIS_API_SERVER_PERMANENT_GATEWAY.ipynb` notebook supplied with this integration in Google Colab.
+1. Open the updated `JARVIS_API_SERVER_PERMANENT_GATEWAY.ipynb` notebook attached separately in this conversation in Google Colab.
 2. Select a T4 GPU and run the notebook cells from top to bottom.
 3. Enter your JARVIS API key when prompted.
 4. When asked, enter your permanent Worker URL and the Worker registration secret. The notebook registers its current Quick Tunnel URL automatically.
