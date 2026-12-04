@@ -16,6 +16,7 @@ function readConfig(){
 function writeConfig(config){
   fs.mkdirSync(path.dirname(getConfigPath()),{recursive:true});
   const stored={...config};
+  if(stored.apiKey && !safeStorage.isEncryptionAvailable()) throw new Error('Secure API-key storage is unavailable on this system. Flowr will not save your key in plain text.');
   if(stored.apiKey && safeStorage.isEncryptionAvailable()){
     stored.apiKeyEncrypted=safeStorage.encryptString(stored.apiKey).toString('base64');
     delete stored.apiKey;
@@ -33,7 +34,7 @@ async function startLocalServer(api){
 async function launchConfigured(win){
   const c=readConfig();
   if(c?.mode==='remote' && c.remoteUrl){stopLocalServer();await win.loadURL(c.remoteUrl);return;}
-  if(c?.mode==='local' && c.apiUrl && c.modelId){const url=await startLocalServer({url:c.apiUrl,key:c.apiKey||'',model:c.modelId});await win.loadURL(url);return;}
+  if(c?.mode==='local' && c.apiUrl && c.apiKey){const url=await startLocalServer({url:c.apiUrl,key:c.apiKey,model:'JARVIS'});await win.loadURL(url);return;}
   await win.loadFile(path.join(__dirname,'setup.html'));
 }
 function showSetup(){stopLocalServer();if(mainWindow) void mainWindow.loadFile(path.join(__dirname,'setup.html'));}
@@ -46,25 +47,25 @@ function createWindow(){
 }
 ipcMain.handle('flowr:save-remote',async(_e,raw)=>{const u=new URL(String(raw||'').trim());if(!['https:','http:'].includes(u.protocol))throw new Error('Enter a valid HTTP or HTTPS URL.');writeConfig({mode:'remote',remoteUrl:u.toString()});if(mainWindow)await launchConfigured(mainWindow);return true;});
 ipcMain.handle('flowr:test-model-api',async(_e,input)=>{
-  const apiUrl=String(input?.apiUrl||'').trim().replace(/\\/+$/,'');
+  const apiUrl=String(input?.apiUrl||'').trim().replace(/\/+$/,'');
   const apiKey=String(input?.apiKey||'').trim();
-  const modelId=String(input?.modelId||'').trim();
-  if(!apiUrl || !modelId) throw new Error('API URL and model ID are required.');
+  if(!apiUrl||!apiKey)throw new Error('JARVIS API URL and API key are required.');
   const parsed=new URL(apiUrl);if(!['https:','http:'].includes(parsed.protocol))throw new Error('API URL must use HTTP or HTTPS.');
-  const target=apiUrl.endsWith('/chat/completions')?apiUrl:apiUrl+(apiUrl.endsWith('/v1')?'/chat/completions':'/v1/chat/completions');
-  const response=await fetch(target,{method:'POST',headers:{'Content-Type':'application/json',...(apiKey?{Authorization:'Bearer '+apiKey}:{})},body:JSON.stringify({model:modelId,messages:[{role:'user',content:'Reply with exactly: Flowr connection successful.'}],max_tokens:20,stream:false})});
-  if(!response.ok)throw new Error('API returned '+response.status+': '+(await response.text()).slice(0,500));
-  const data=await response.json();return {ok:true,model:data?.model||modelId};
+  const target=apiUrl.endsWith('/chat')?apiUrl:apiUrl+'/chat';
+  const response=await fetch(target,{method:'POST',headers:{'Content-Type':'application/json','x-api-key':apiKey},body:JSON.stringify({message:'Reply with exactly: Flowr is connected to my trained JARVIS model.'})});
+  if(!response.ok)throw new Error('JARVIS API returned '+response.status+': '+(await response.text()).slice(0,500));
+  const data=await response.json();if(typeof data?.response!=='string')throw new Error('Unexpected response. Expected JSON containing a response field.');
+  return {ok:true,model:'JARVIS · Qwen2.5-1.5B + trained adapter',reply:data.response};
 });
 ipcMain.handle('flowr:save-model-api',async(_e,input)=>{
   const apiUrl=String(input?.apiUrl||'').trim().replace(/\/+$/,'');
   const apiKey=String(input?.apiKey||'').trim();
   const modelId=String(input?.modelId||'').trim();
-  if(!apiUrl || !modelId) throw new Error('API URL and model ID are required.');
+  if(!apiUrl || !apiKey) throw new Error('JARVIS API URL and API key are required.');
   const parsed=new URL(apiUrl);if(!['https:','http:'].includes(parsed.protocol))throw new Error('API URL must use HTTP or HTTPS.');
-  writeConfig({mode:'local',apiUrl,apiKey,modelId});
+  writeConfig({mode:'local',apiUrl,apiKey,modelId:'JARVIS'});
   if(mainWindow)await launchConfigured(mainWindow);return true;
 });
-ipcMain.handle('flowr:get-settings',()=>{const c=readConfig()||{};return {mode:c.mode||'local',apiUrl:c.apiUrl||'',modelId:c.modelId||'',hasApiKey:Boolean(c.apiKey)};});
+ipcMain.handle('flowr:get-settings',()=>{const c=readConfig()||{};return {mode:c.mode||'local',apiUrl:c.apiUrl||'',modelId:'JARVIS · Qwen2.5-1.5B + trained adapter',hasApiKey:Boolean(c.apiKey)};});
 app.whenReady().then(()=>{createWindow();app.on('activate',()=>{if(BrowserWindow.getAllWindows().length===0)createWindow();});});
 app.on('before-quit',stopLocalServer);app.on('window-all-closed',()=>{stopLocalServer();if(process.platform!=='darwin')app.quit();});
