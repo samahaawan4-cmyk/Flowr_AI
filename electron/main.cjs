@@ -16,6 +16,7 @@ function readConfig(){
 function writeConfig(config){
   fs.mkdirSync(path.dirname(getConfigPath()),{recursive:true});
   const stored={...config};
+  if(stored.apiKey && !safeStorage.isEncryptionAvailable()) throw new Error('Secure API-key storage is unavailable on this system. Flowr will not save your key in plain text.');
   if(stored.apiKey && safeStorage.isEncryptionAvailable()){
     stored.apiKeyEncrypted=safeStorage.encryptString(stored.apiKey).toString('base64');
     delete stored.apiKey;
@@ -46,7 +47,7 @@ function createWindow(){
 }
 ipcMain.handle('flowr:save-remote',async(_e,raw)=>{const u=new URL(String(raw||'').trim());if(!['https:','http:'].includes(u.protocol))throw new Error('Enter a valid HTTP or HTTPS URL.');writeConfig({mode:'remote',remoteUrl:u.toString()});if(mainWindow)await launchConfigured(mainWindow);return true;});
 ipcMain.handle('flowr:test-model-api',async(_e,input)=>{
-  const apiUrl=String(input?.apiUrl||'').trim().replace(/\\/+$/,'');
+  const apiUrl=String(input?.apiUrl||'').trim().replace(/\/+$/,'');
   const apiKey=String(input?.apiKey||'').trim();
   if(!apiUrl||!apiKey)throw new Error('JARVIS API URL and API key are required.');
   const parsed=new URL(apiUrl);if(!['https:','http:'].includes(parsed.protocol))throw new Error('API URL must use HTTP or HTTPS.');
@@ -60,7 +61,7 @@ ipcMain.handle('flowr:save-model-api',async(_e,input)=>{
   const apiUrl=String(input?.apiUrl||'').trim().replace(/\/+$/,'');
   const apiKey=String(input?.apiKey||'').trim();
   const modelId=String(input?.modelId||'').trim();
-  if(!apiUrl || !modelId) throw new Error('API URL and model ID are required.');
+  if(!apiUrl || !apiKey) throw new Error('JARVIS API URL and API key are required.');
   const parsed=new URL(apiUrl);if(!['https:','http:'].includes(parsed.protocol))throw new Error('API URL must use HTTP or HTTPS.');
   writeConfig({mode:'local',apiUrl,apiKey,modelId:'JARVIS'});
   if(mainWindow)await launchConfigured(mainWindow);return true;
