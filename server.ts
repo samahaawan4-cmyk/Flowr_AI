@@ -2,415 +2,155 @@ import express from 'express';
 import dotenv from 'dotenv';
 import path from 'path';
 import {fileURLToPath} from 'url';
-import {GoogleGenAI, ThinkingLevel, Type, type Content, type Part} from '@google/genai';
 
-dotenv.config(
-  process.env.FLOWR_ENV_PATH ? {path: process.env.FLOWR_ENV_PATH} : undefined,
-);
-
+dotenv.config(process.env.FLOWR_ENV_PATH ? {path: process.env.FLOWR_ENV_PATH} : undefined);
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-
 const PORT = Number(process.env.PORT) || 3000;
-const MODEL_ID = 'gemini-4-hydrogen';
 
-function getAiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) {
-    throw new Error('GEMINI_API_KEY is not configured. Please set it in Settings > Secrets.');
-  }
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      },
-    },
-  });
-}
+interface IncomingAttachment { name: string; mimeType: string; data: string; kind: 'image' | 'text' }
+interface IncomingMessage { role: 'user' | 'model'; text: string; attachments?: IncomingAttachment[] }
+type ApiMessage = {role: 'system' | 'user' | 'assistant'; content: string | Array<Record<string, unknown>>};
 
-interface IncomingAttachment {
-  name: string;
-  mimeType: string;
-  data: string; // base64 for binary/images, or utf-8 text for text files
-  kind: 'image' | 'text';
-}
-
-interface IncomingMessage {
-  role: 'user' | 'model';
-  text: string;
-  attachments?: IncomingAttachment[];
-}
-
-function buildContents(messages: IncomingMessage[]): Content[] {
-  return messages.map((msg) => {
-    const parts: Part[] = [];
-
-    if (msg.attachments && msg.attachments.length > 0) {
-      for (const att of msg.attachments) {
-        if (att.kind === 'image') {
-          parts.push({
-            inlineData: {
-              mimeType: att.mimeType,
-              data: att.data,
-            },
-          });
-        } else {
-          parts.push({
-            text: `Attached file (${att.name}):\n\`\`\`\n${att.data}\n\`\`\``,
-          });
-        }
-      }
-    }
-
-    if (msg.text && msg.text.trim().length > 0) {
-      parts.push({text: msg.text});
-    } else if (parts.length === 0) {
-      parts.push({text: ' '});
-    }
-
-    return {
-      role: msg.role,
-      parts,
-    };
-  });
-}
-
-function mapThinkingLevel(level?: string): ThinkingLevel {
-  switch (level) {
-    case 'HIGH':
-      return ThinkingLevel.HIGH;
-    case 'MEDIUM':
-      return ThinkingLevel.MEDIUM;
-    case 'LOW':
-    default:
-      return ThinkingLevel.LOW;
-  }
-}
-
-function formatApiError(err: unknown): {status: number; message: string} {
-  const rawMessage = err instanceof Error ? err.message : String(err);
-  const lower = rawMessage.toLowerCase();
-
-  if (lower.includes('gemini_api_key') || lower.includes('api_key_invalid') || lower.includes('400')) {
-    if (lower.includes('api key')) {
-      return {
-        status: 401,
-        message: 'Your Gemini API key appears invalid or missing. Please verify it in Settings > Secrets.',
-      };
-    }
-  }
-  if (lower.includes('permission_denied') || lower.includes('403')) {
-    return {
-      status: 403,
-      message: 'Permission denied by the Gemini API. Please check your API key in Settings > Secrets.',
-    };
-  }
-  if (lower.includes('resource_exhausted') || lower.includes('429')) {
-    return {
-      status: 429,
-      message: 'Rate limit or quota exceeded. Please wait a moment and try again.',
-    };
-  }
-  if (lower.includes('503') || lower.includes('unavailable') || lower.includes('high demand')) {
-    return {
-      status: 503,
-      message: 'The Gemini model is experiencing temporary high demand. Please try again in a moment.',
-    };
-  }
-  if (lower.includes('timed out') || lower.includes('deadline')) {
-    return {
-      status: 504,
-      message: 'The model took too long to respond. Please try sending your message again.',
-    };
-  }
-  if (lower.includes('not_found') || lower.includes('404')) {
-    return {
-      status: 404,
-      message: 'The requested Gemini model was not found or is currently unavailable.',
-    };
-  }
+function config() {
   return {
-    status: 500,
-    message: rawMessage || 'An unexpected error occurred while generating a response.',
+    url: (process.env.FLOWR_API_URL || '').trim().replace(/\/+$/, ''),
+    key: (process.env.FLOWR_API_KEY || '').trim(),
+    model: (process.env.FLOWR_MODEL_ID || '').trim(),
   };
 }
-
-const PRIMARY_MODEL_ID = 'gemini-4-hydrogen';
-const FALLBACK_MODEL_ID = 'gemini-3.1-flash-lite';
-
-function isTransientError(err: unknown): boolean {
-  const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
-  return (
-    msg.includes('503') ||
-    msg.includes('unavailable') ||
-    msg.includes('high demand') ||
-    msg.includes('timed out') ||
-    msg.includes('deadline')
-  );
+function endpoint(url: string) {
+  if (!url) throw new Error('Set your model API URL in Flowr connection settings.');
+  return url.endsWith('/chat/completions') ? url : url + (url.endsWith('/v1') ? '/chat/completions' : '/v1/chat/completions');
+}
+function headers(key: string) {
+  return {'Content-Type': 'application/json', ...(key ? {Authorization: `Bearer ${key}`} : {})};
+}
+function toApiMessages(messages: IncomingMessage[], systemInstruction?: string): ApiMessage[] {
+  const out: ApiMessage[] = [];
+  if (systemInstruction?.trim()) out.push({role:'system',content:systemInstruction.trim()});
+  for (const msg of messages) {
+    const parts: Array<Record<string, unknown>> = [];
+    if (msg.text?.trim()) parts.push({type:'text',text:msg.text});
+    for (const a of msg.attachments || []) {
+      if (!a.data) continue;
+      if (a.kind === 'image' && a.mimeType.startsWith('image/')) {
+        parts.push({type:'image_url',image_url:{url:`data:${a.mimeType};base64,${a.data}`}});
+      } else if (a.kind === 'text') {
+        parts.push({type:'text',text:`Attached file (${a.name}):\n${a.data}`});
+      }
+    }
+    if (!parts.length) parts.push({type:'text',text:' '});
+    out.push({role:msg.role === 'model' ? 'assistant' : 'user',content:parts.length === 1 && parts[0].type === 'text' ? String(parts[0].text) : parts});
+  }
+  return out;
+}
+async function callModel(messages: ApiMessage[], opts: {stream?: boolean; signal?: AbortSignal; temperature?: number} = {}) {
+  const c = config();
+  if (!c.url || !c.model) throw new Error('Model API is not configured. Open Flowr connection settings and enter the API URL, key, and model ID.');
+  const response = await fetch(endpoint(c.url), {
+    method:'POST', headers:headers(c.key), signal:opts.signal,
+    body:JSON.stringify({model:c.model,messages,stream:Boolean(opts.stream),temperature:opts.temperature ?? 0.7}),
+  });
+  if (!response.ok) {
+    const detail = (await response.text()).slice(0,1000);
+    throw new Error(`Model API returned ${response.status}: ${detail || response.statusText}`);
+  }
+  return response;
+}
+function sendError(res: express.Response, err: unknown) {
+  const msg = err instanceof Error ? err.message : String(err);
+  const status = /401|403|unauthorized|forbidden/i.test(msg) ? 401 : /429|rate.?limit|quota/i.test(msg) ? 429 : /404|not found/i.test(msg) ? 404 : 502;
+  res.status(status).json({error:msg});
 }
 
 async function startServer() {
   const app = express();
-  app.use(express.json({limit: '25mb'}));
-
-  app.get('/api/health', (_req, res) => {
-    res.json({ok: true, model: PRIMARY_MODEL_ID, fallbackModel: FALLBACK_MODEL_ID});
+  app.use(express.json({limit:'25mb'}));
+  app.get('/api/health', (_req,res) => {
+    const c=config();
+    res.json({ok:true,provider:'custom-openai-compatible',configured:Boolean(c.url && c.model),model:c.model || null});
   });
-
-  app.post('/api/chat', async (req, res) => {
-    const {messages, systemInstruction, thinkingLevel, webSearch} = req.body as {
-      messages?: IncomingMessage[];
-      systemInstruction?: string;
-      thinkingLevel?: string;
-      webSearch?: boolean;
-    };
-
-    if (!Array.isArray(messages) || messages.length === 0) {
-      res.status(400).json({error: 'Messages array is required and cannot be empty.'});
-      return;
-    }
-
-    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
-    res.setHeader('Cache-Control', 'no-cache, no-transform');
-    res.setHeader('Connection', 'keep-alive');
-    res.setHeader('X-Accel-Buffering', 'no');
+  app.post('/api/test-connection', async (_req,res) => {
+    try {
+      const response=await callModel([{role:'user',content:'Reply with exactly: Flowr connection successful.'}],{temperature:0});
+      const data=await response.json() as any;
+      res.json({ok:true,model:data?.model || config().model,reply:data?.choices?.[0]?.message?.content ?? ''});
+    } catch(err) { sendError(res,err); }
+  });
+  app.post('/api/chat', async (req,res) => {
+    const {messages,systemInstruction}=req.body as {messages?:IncomingMessage[];systemInstruction?:string};
+    if (!Array.isArray(messages) || !messages.length) {res.status(400).json({error:'Messages array is required.'});return;}
+    res.setHeader('Content-Type','text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control','no-cache, no-transform');
+    res.setHeader('Connection','keep-alive');
+    res.setHeader('X-Accel-Buffering','no');
     res.flushHeaders?.();
-    res.write(': connected\n\n');
-
-    const abortController = new AbortController();
-    let clientClosed = false;
-
-    const keepaliveTimer = setInterval(() => {
-      if (!clientClosed && !res.writableEnded) {
-        res.write(': keepalive\n\n');
-      }
-    }, 3000);
-
-    res.on('close', () => {
-      if (!res.writableEnded) {
-        clientClosed = true;
-        clearInterval(keepaliveTimer);
-        abortController.abort();
-      }
-    });
-
-    const writeEvent = (payload: Record<string, unknown>) => {
-      if (!clientClosed && !res.writableEnded) {
-        res.write(`data: ${JSON.stringify(payload)}\n\n`);
-      }
-    };
-
+    const controller=new AbortController();
+    let closed=false;
+    req.on('close',()=>{closed=true;controller.abort();});
+    const emit=(payload:Record<string,unknown>)=>{if(!closed && !res.writableEnded) res.write(`data: ${JSON.stringify(payload)}\n\n`);};
     try {
-      const ai = getAiClient();
-      const contents = buildContents(messages);
-      const resolvedSystem =
-        systemInstruction?.trim() ||
-        'You are Flowr, a sharp, thoughtful, and reliable AI assistant. Provide clear, well-structured answers using Markdown when helpful.';
-
-      const attempts: Array<{model: string; level: ThinkingLevel; timeoutMs: number}> =
-        thinkingLevel === 'HIGH'
-          ? [
-              {model: PRIMARY_MODEL_ID, level: ThinkingLevel.HIGH, timeoutMs: 25000},
-              {model: FALLBACK_MODEL_ID, level: ThinkingLevel.MINIMAL, timeoutMs: 15000},
-            ]
-          : thinkingLevel === 'MEDIUM'
-            ? [
-                {model: PRIMARY_MODEL_ID, level: ThinkingLevel.MEDIUM, timeoutMs: 12000},
-                {model: FALLBACK_MODEL_ID, level: ThinkingLevel.MINIMAL, timeoutMs: 15000},
-              ]
-            : [
-                {model: FALLBACK_MODEL_ID, level: ThinkingLevel.MINIMAL, timeoutMs: 12000},
-                {model: PRIMARY_MODEL_ID, level: ThinkingLevel.LOW, timeoutMs: 15000},
-              ];
-
-      let streamedAnyChunk = false;
-      const sourceMap = new Map<string, {title: string; uri: string}>();
-
-      for (let i = 0; i < attempts.length; i++) {
-        const {model, level, timeoutMs} = attempts[i];
-        const attemptAbort = new AbortController();
-        const onParentAbort = () => attemptAbort.abort();
-        abortController.signal.addEventListener('abort', onParentAbort, {once: true});
-
-        let timedOut = false;
-        const firstChunkTimer = setTimeout(() => {
-          if (!streamedAnyChunk) {
-            timedOut = true;
-            attemptAbort.abort();
-          }
-        }, timeoutMs);
-
-        try {
-          const stream = await ai.models.generateContentStream({
-            model,
-            contents,
-            config: {
-              systemInstruction: resolvedSystem,
-              thinkingConfig: {
-                thinkingLevel: level,
-              },
-              ...(webSearch ? {tools: [{googleSearch: {}}]} : {}),
-              abortSignal: attemptAbort.signal,
-            },
-          });
-
-          for await (const chunk of stream) {
-            if (clientClosed) break;
-
-            const groundingChunks = chunk.candidates?.[0]?.groundingMetadata?.groundingChunks;
-            if (Array.isArray(groundingChunks)) {
-              for (const gChunk of groundingChunks) {
-                const uri = gChunk.web?.uri;
-                if (uri && !sourceMap.has(uri)) {
-                  sourceMap.set(uri, {
-                    title: gChunk.web?.title || uri,
-                    uri,
-                  });
-                }
-              }
-            }
-
-            const textChunk = chunk.text;
-            if (textChunk) {
-              if (!streamedAnyChunk) {
-                clearTimeout(firstChunkTimer);
-              }
-              streamedAnyChunk = true;
-              writeEvent({type: 'delta', text: textChunk});
-            }
-          }
-          clearTimeout(firstChunkTimer);
-          abortController.signal.removeEventListener('abort', onParentAbort);
-          break;
-        } catch (attemptErr) {
-          clearTimeout(firstChunkTimer);
-          abortController.signal.removeEventListener('abort', onParentAbort);
-
-          const finalErr = timedOut
-            ? new Error(`Model ${model} timed out after ${timeoutMs}ms`)
-            : attemptErr;
-
-          console.error(`[chat] attempt ${i + 1} (${model}) failed:`, finalErr);
-
-          if (
-            clientClosed ||
-            streamedAnyChunk ||
-            !isTransientError(finalErr) ||
-            i === attempts.length - 1
-          ) {
-            throw finalErr;
-          }
+      const upstream=await callModel(toApiMessages(messages,systemInstruction),{stream:true,signal:controller.signal});
+      if (!upstream.body) throw new Error('The model API did not return a response stream.');
+      const reader=upstream.body.getReader();
+      const decoder=new TextDecoder();
+      let buffer='';
+      while(!closed) {
+        const {done,value}=await reader.read();
+        if(done) break;
+        buffer+=decoder.decode(value,{stream:true});
+        const lines=buffer.split('\n');
+        buffer=lines.pop() || '';
+        for(const line of lines) {
+          const trimmed=line.trim();
+          if(!trimmed.startsWith('data:')) continue;
+          const raw=trimmed.slice(5).trim();
+          if(raw==='[DONE]') continue;
+          try {
+            const parsed=JSON.parse(raw);
+            const delta=parsed?.choices?.[0]?.delta?.content;
+            if(typeof delta==='string' && delta) emit({type:'delta',text:delta});
+            else if(Array.isArray(delta)) for(const part of delta) if(part?.type==='text' && part.text) emit({type:'delta',text:part.text});
+          } catch { /* ignore non-JSON SSE lines */ }
         }
       }
-
-      if (!clientClosed) {
-        if (sourceMap.size > 0) {
-          writeEvent({type: 'sources', sources: Array.from(sourceMap.values()).slice(0, 8)});
-        }
-        writeEvent({type: 'done'});
-      }
-    } catch (err) {
-      if (
-        clientClosed ||
-        (err instanceof Error && (err.name === 'AbortError' || err.message === 'AbortError'))
-      ) {
-        return;
-      }
-      const formatted = formatApiError(err);
-      writeEvent({type: 'error', status: formatted.status, message: formatted.message});
-    } finally {
-      clearInterval(keepaliveTimer);
-      if (!res.writableEnded) {
-        res.end();
-      }
-    }
+      if(!closed) emit({type:'done'});
+    } catch(err) {
+      if(!closed && !(err instanceof Error && err.name==='AbortError')) emit({type:'error',message:err instanceof Error?err.message:String(err)});
+    } finally {if(!res.writableEnded) res.end();}
   });
-
-  app.post('/api/title', async (req, res) => {
-    const {prompt} = req.body as {prompt?: string};
-    if (!prompt || !prompt.trim()) {
-      res.status(400).json({error: 'Prompt is required.'});
-      return;
-    }
-
+  app.post('/api/title', async (req,res) => {
+    const prompt=String(req.body?.prompt || '').trim();
+    if(!prompt){res.status(400).json({error:'Prompt is required.'});return;}
     try {
-      const ai = getAiClient();
-      const response = await ai.models.generateContent({
-        model: FALLBACK_MODEL_ID,
-        contents: `Generate a concise 3 to 5 word title (no quotes, no punctuation at the end) summarizing this chat prompt:\n\n${prompt.slice(0, 600)}`,
-        config: {
-          thinkingConfig: {
-            thinkingLevel: ThinkingLevel.MINIMAL,
-          },
-        },
-      });
-
-      const title = (response.text ?? '').replace(/^["']|["']$/g, '').trim();
-      res.json({title: title || 'New Conversation'});
-    } catch (err) {
-      const formatted = formatApiError(err);
-      res.status(formatted.status).json({error: formatted.message});
-    }
+      const response=await callModel([{role:'user',content:`Create a concise 3 to 5 word title for this chat. Return only the title.\n\n${prompt.slice(0,600)}`}],{temperature:0.3});
+      const data=await response.json() as any;
+      const title=String(data?.choices?.[0]?.message?.content || '').replace(/^[\"']|[\"']$/g,'').trim();
+      res.json({title:title || 'New Conversation'});
+    } catch(err){res.json({title:'New Conversation'});}
   });
-
-  app.post('/api/suggestions', async (req, res) => {
-    const {lastUserText, lastModelText} = req.body as {
-      lastUserText?: string;
-      lastModelText?: string;
-    };
-    if (!lastModelText || !lastModelText.trim()) {
-      res.json({suggestions: []});
-      return;
-    }
-
+  app.post('/api/suggestions', async (req,res) => {
+    const user=String(req.body?.lastUserText || '').slice(0,400);
+    const assistant=String(req.body?.lastModelText || '').slice(0,900);
+    if(!assistant.trim()){res.json({suggestions:[]});return;}
     try {
-      const ai = getAiClient();
-      const response = await ai.models.generateContent({
-        model: FALLBACK_MODEL_ID,
-        contents: `Given this conversation turn, suggest 3 short, practical follow-up questions or next-step prompts the user might want to ask next (each under 9 words, natural language).\n\nUser: ${(lastUserText ?? '').slice(0, 400)}\nAssistant: ${lastModelText.slice(0, 900)}`,
-        config: {
-          thinkingConfig: {
-            thinkingLevel: ThinkingLevel.MINIMAL,
-          },
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.STRING,
-            },
-          },
-        },
-      });
-
-      const parsed = JSON.parse((response.text ?? '[]').trim());
-      const suggestions = Array.isArray(parsed)
-        ? parsed.filter((s): s is string => typeof s === 'string' && s.trim().length > 0).slice(0, 3)
-        : [];
-      res.json({suggestions});
-    } catch {
-      res.json({suggestions: []});
-    }
+      const response=await callModel([{role:'user',content:`Suggest 3 short follow-up prompts (under 9 words each) for this turn. Return only a JSON array of strings.\nUser: ${user}\nAssistant: ${assistant}`}],{temperature:0.4});
+      const data=await response.json() as any;
+      const raw=String(data?.choices?.[0]?.message?.content || '[]').replace(/^```(?:json)?\s*|\s*```$/g,'');
+      const parsed=JSON.parse(raw);
+      res.json({suggestions:Array.isArray(parsed)?parsed.filter((s:any)=>typeof s==='string').slice(0,3):[]});
+    } catch {res.json({suggestions:[]});}
   });
-
-  if (process.env.NODE_ENV !== 'production') {
-    const {createServer: createViteServer} = await import('vite');
-    const vite = await createViteServer({
-      server: {middlewareMode: true},
-      appType: 'spa',
-    });
+  if(process.env.NODE_ENV!=='production'){
+    const {createServer:createViteServer}=await import('vite');
+    const vite=await createViteServer({server:{middlewareMode:true},appType:'spa'});
     app.use(vite.middlewares);
   } else {
-    const distPath = process.env.FLOWR_DIST_DIR || path.resolve(__dirname, 'dist');
+    const distPath=process.env.FLOWR_DIST_DIR || path.resolve(__dirname,'dist');
     app.use(express.static(distPath));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.join(distPath, 'index.html'));
-    });
+    app.get('*',(_req,res)=>res.sendFile(path.join(distPath,'index.html')));
   }
-
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Server listening on http://0.0.0.0:${PORT}`);
-  });
+  app.listen(PORT,'127.0.0.1',()=>console.log(`Flowr server listening on ${PORT}`));
 }
-
 startServer();
