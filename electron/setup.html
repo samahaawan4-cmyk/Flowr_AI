@@ -10,6 +10,6 @@
 <script>
 const $=id=>document.getElementById(id), error=$('error');
 (async()=>{try{const s=await window.flowrDesktop.getSettings();$('api-url').value=s.apiUrl||'';$('model-id').value=s.modelId||'';}catch{} })();
-$('save').addEventListener('click',async()=>{error.textContent='';$('save').disabled=true;try{await window.flowrDesktop.saveModelApi({apiUrl:$('api-url').value,apiKey:$('api-key').value,modelId:$('model-id').value});}catch(e){error.textContent=e?.message||'Could not save model settings.';$('save').disabled=false;}});
-$('remote').addEventListener('click',async()=>{const url=prompt('Paste your hosted Flowr URL');if(!url)return;try{await window.flowrDesktop.saveRemoteUrl(url);}catch(e){error.textContent=e?.message||'Could not open hosted Flowr.';}});
+$('test').addEventListener('click',async()=>{error.style.color='#a3e635';error.textContent='Testing API…';$('test').disabled=true;try{const result=await window.flowrDesktop.testModelApi({apiUrl:$('api-url').value,apiKey:$('api-key').value,modelId:$('model-id').value});error.textContent='Connected successfully'+(result.model?' · '+result.model:'')+'!';}catch(e){error.style.color='#f87171';error.textContent=e?.message||'Connection test failed.';}finally{$('test').disabled=false;}});
+$('save').addEventListener('click',async()=>{error.style.color='#f87171';error.textContent='';$('save').disabled=true;try{await window.flowrDesktop.saveModelApi({apiUrl:$('api-url').value,apiKey:$('api-key').value,modelId:$('model-id').value});}catch(e){error.textContent=e?.message||'Could not save model settings.';$('save').disabled=false;}});
 </script></body></html>
