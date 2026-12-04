@@ -11,7 +11,7 @@ const PORT=Number(process.env.PORT)||3000;
 interface Attachment {name:string;mimeType:string;data:string;kind:'image'|'text'}
 interface ChatMessage {role:'user'|'model';text:string;attachments?:Attachment[]}
 function settings(){return {url:(process.env.FLOWR_API_URL||'').trim().replace(/\/+$/,''),key:(process.env.FLOWR_API_KEY||'').trim()};}
-function chatUrl(url:string){if(!url)throw new Error('Enter your Colab JARVIS public URL in Flowr settings.');return url.endsWith('/chat')?url:url+'/chat';}
+function chatUrl(url:string){if(!url)throw new Error('Enter your permanent Cloudflare Worker gateway URL in Flowr settings.');return url.endsWith('/chat')?url:url+'/chat';}
 function buildPrompt(messages:ChatMessage[],systemInstruction?:string){
   const history=messages.slice(-16).map(m=>{
     const role=m.role==='model'?'JARVIS':'User';
@@ -22,7 +22,7 @@ function buildPrompt(messages:ChatMessage[],systemInstruction?:string){
 }
 async function askJarvis(message:string,signal?:AbortSignal){
   const c=settings();
-  if(!c.url||!c.key)throw new Error('JARVIS is not configured. Add the Colab public URL and API key in Flowr settings.');
+  if(!c.url||!c.key)throw new Error('JARVIS is not configured. Add the permanent gateway URL and API key in Flowr settings.');
   const response=await fetch(chatUrl(c.url),{method:'POST',headers:{'Content-Type':'application/json','x-api-key':c.key},body:JSON.stringify({message}),signal});
   if(!response.ok){const detail=(await response.text()).slice(0,900);throw new Error('JARVIS API returned '+response.status+': '+(detail||response.statusText));}
   const data=await response.json() as {response?:string};
